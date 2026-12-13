@@ -209,10 +209,37 @@ export class HimalayanAudioEngine {
     const delayMs = 2600 + Math.random() * 5200;
     this.birdTimer = window.setTimeout(() => {
       if (this.mix.enabled && this.mix.birds > 0.02 && this.currentWeather !== 'rain') {
-        this.triggerBirdPhrase();
+        if (this.currentWeather === 'twilight') {
+          this.triggerNightCricket();
+        } else {
+          this.triggerBirdPhrase();
+        }
       }
       this.scheduleNextBirdChirp();
     }, delayMs);
+  }
+
+  private triggerNightCricket(): void {
+    if (!this.ctx || !this.birdGain || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const panner = this.ctx.createStereoPanner();
+    panner.pan.value = (Math.random() - 0.5) * 1.4;
+    panner.connect(this.birdGain);
+
+    for (let p = 0; p < 3; p++) {
+      const start = now + p * 0.14;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.value = 4150 + Math.random() * 240;
+      const env = this.ctx.createGain();
+      env.gain.setValueAtTime(0.0001, start);
+      env.gain.linearRampToValueAtTime(0.028, start + 0.02);
+      env.gain.exponentialRampToValueAtTime(0.0001, start + 0.09);
+      osc.connect(env);
+      env.connect(panner);
+      osc.start(start);
+      osc.stop(start + 0.1);
+    }
   }
 
   private triggerBirdPhrase(): void {
@@ -334,16 +361,45 @@ export class HimalayanAudioEngine {
     osc.stop(now + 0.3);
   }
 
+  private stepSide = 1;
+
   public playSoftStep(): void {
-    if (!this.mix.enabled || !this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    if (!this.mix.enabled) return;
+    this.ensureInit();
+    if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
-    const dur = 0.085;
+    this.stepSide = -this.stepSide;
+
+    const panner = this.ctx.createStereoPanner();
+    panner.pan.value = this.stepSide * 0.18;
+    panner.connect(this.masterGain);
+
+    // 1. Soft warm alpine turf / trail heel impact
+    const thumpOsc = this.ctx.createOscillator();
+    thumpOsc.type = 'triangle';
+    const baseFreq = 115 + Math.random() * 22;
+    thumpOsc.frequency.setValueAtTime(baseFreq, now);
+    thumpOsc.frequency.exponentialRampToValueAtTime(48, now + 0.065);
+
+    const thumpEnv = this.ctx.createGain();
+    thumpEnv.gain.setValueAtTime(0.0001, now);
+    thumpEnv.gain.linearRampToValueAtTime(0.15, now + 0.012);
+    thumpEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
+
+    thumpOsc.connect(thumpEnv);
+    thumpEnv.connect(panner);
+    thumpOsc.start(now);
+    thumpOsc.stop(now + 0.085);
+
+    // 2. Crisp meadow grass & alpine trail gravel swish
+    const dur = 0.115;
     const bufLen = Math.max(1, Math.floor(this.ctx.sampleRate * dur));
     const buf = this.ctx.createBuffer(1, bufLen, this.ctx.sampleRate);
     const data = buf.getChannelData(0);
     for (let i = 0; i < bufLen; i++) {
-      const envShape = Math.sin((i / bufLen) * Math.PI);
-      data[i] = (Math.random() * 2 - 1) * envShape * 0.45;
+      const t = i / bufLen;
+      const envShape = Math.pow(Math.sin(t * Math.PI), 1.3);
+      data[i] = (Math.random() * 2 - 1) * envShape;
     }
 
     const src = this.ctx.createBufferSource();
@@ -351,17 +407,40 @@ export class HimalayanAudioEngine {
 
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'bandpass';
-    filter.frequency.value = 820 + Math.random() * 340;
-    filter.Q.value = 1.1;
+    filter.frequency.value = 1150 + Math.random() * 520;
+    filter.Q.value = 0.95;
 
     const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(0.038, now);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.115, now + 0.022);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
 
     src.connect(filter);
     filter.connect(gain);
-    gain.connect(this.masterGain);
+    gain.connect(panner);
     src.start(now);
+  }
+
+  public playWishChime(): void {
+    if (!this.mix.enabled) return;
+    this.ensureInit();
+    if (!this.ctx || !this.harpGain || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    [440, 587.33, 880, 1174.66].forEach((freq, i) => {
+      if (!this.ctx || !this.harpGain) return;
+      const start = now + i * 0.09;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+      const env = this.ctx.createGain();
+      env.gain.setValueAtTime(0.0001, start);
+      env.gain.linearRampToValueAtTime(0.085, start + 0.02);
+      env.gain.exponentialRampToValueAtTime(0.0001, start + 1.45);
+      osc.connect(env);
+      env.connect(this.harpGain);
+      osc.start(start);
+      osc.stop(start + 1.5);
+    });
   }
 
   public updateMix(nextMix: AudioMix): void {
@@ -397,7 +476,15 @@ export class HimalayanAudioEngine {
 
     // Weather-responsive wind timbre & gain
     const windMult =
-      this.currentWeather === 'rain' ? 1.55 : this.currentWeather === 'mist' ? 1.1 : this.currentWeather === 'golden' ? 0.65 : 0.85;
+      this.currentWeather === 'rain'
+        ? 1.55
+        : this.currentWeather === 'mist'
+          ? 1.1
+          : this.currentWeather === 'twilight'
+            ? 0.55
+            : this.currentWeather === 'golden'
+              ? 0.65
+              : 0.85;
     const windFreq =
       this.currentWeather === 'rain' ? 540 : this.currentWeather === 'mist' ? 390 : 280;
     this.windGain.gain.setTargetAtTime(this.mix.wind * 0.24 * windMult, now, 0.5);
@@ -413,12 +500,20 @@ export class HimalayanAudioEngine {
     const rainTarget = this.currentWeather === 'rain' ? this.mix.rain * 0.28 : 0;
     this.rainGain.gain.setTargetAtTime(rainTarget, now, 0.6);
 
-    // Birdsong softens during mist and pauses in heavy rain
+    // Birdsong softens during mist/twilight and pauses in heavy rain
     const birdWeatherMult =
-      this.currentWeather === 'rain' ? 0 : this.currentWeather === 'mist' ? 0.55 : this.currentWeather === 'golden' ? 0.85 : 1.0;
+      this.currentWeather === 'rain'
+        ? 0
+        : this.currentWeather === 'mist'
+          ? 0.55
+          : this.currentWeather === 'twilight'
+            ? 0.65
+            : this.currentWeather === 'golden'
+              ? 0.85
+              : 1.0;
     this.birdGain.gain.setTargetAtTime(this.mix.birds * 0.36 * birdWeatherMult, now, 0.4);
 
-    // Harp stays luminous in every weather condition (scales with birds/harp channel)
+    // Harp stays luminous in every weather condition
     const harpLevel = Math.max(0.18, this.mix.birds) * 0.52;
     this.harpGain.gain.setTargetAtTime(harpLevel, now, 0.25);
   }

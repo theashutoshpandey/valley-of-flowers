@@ -1,4 +1,4 @@
-export type WeatherPreset = 'sunny' | 'mist' | 'rain' | 'golden';
+export type WeatherPreset = 'sunny' | 'mist' | 'rain' | 'golden' | 'twilight';
 
 export type WaypointId =
   | 'meadow'
@@ -24,6 +24,13 @@ export interface AudioMix {
   stream: number;
   birds: number;
   rain: number;
+}
+
+export interface WishNoteSpec {
+  id: string;
+  title: string;
+  message: string;
+  coords: [number, number];
 }
 
 export interface WaypointSpec {
@@ -65,6 +72,7 @@ export interface ValleySceneAPI {
   goToWaypoint: (id: WaypointId) => void;
   focusSpecies: (id: FloraSpeciesId) => void;
   setNavigationMode: (mode: NavigationMode) => void;
+  setVirtualMove: (fwd: number, strafe: number) => void;
   setStrollActive: (active: boolean) => void;
   triggerRoyalCrownBloom: () => void;
   capturePostcard: () => string;

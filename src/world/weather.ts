@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { WEATHER_CONFIGS } from './floraData';
+import { walkableHeightAt } from './terrain';
 import type { WeatherPreset } from './types';
 
 function createSoftCloudTexture(): THREE.CanvasTexture {
@@ -69,6 +70,9 @@ export function createWeatherSystem(scene: THREE.Scene, isSoftwareGl: boolean): 
   let currentWindStrength = initial.windStrength;
   let currentFogDensity = initial.fogDensity;
   let currentExposure = initial.exposure;
+  let currentNightFactor = 0;
+  let currentLanternGlow = 0;
+  let targetPreset: WeatherPreset = 'sunny';
 
   // 1. Lights: Warm Directional Key Sun + Cool Sky/Meadow Hemisphere Fill
   const sunLight = new THREE.DirectionalLight(initial.sunColor, initial.sunIntensity);
@@ -296,6 +300,105 @@ export function createWeatherSystem(scene: THREE.Scene, isSoftwareGl: boolean): 
   group.add(pollenPoints);
   disposables.push(pollenTex, pollenGeo, pollenMat);
 
+  // 6. Himalayan Starfield Dome (fades in gracefully during Starlit Night)
+  const starCount = 720;
+  const starPositions = new Float32Array(starCount * 3);
+  for (let i = 0; i < starCount; i++) {
+    const theta = Math.random() * Math.PI * 2;
+    const phi = Math.acos(0.08 + Math.random() * 0.92); // upper sky hemisphere above horizon
+    const r = 285;
+    starPositions[i * 3] = r * Math.sin(phi) * Math.cos(theta);
+    starPositions[i * 3 + 1] = r * Math.cos(phi);
+    starPositions[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
+  }
+  const starGeo = new THREE.BufferGeometry();
+  starGeo.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
+  const starMat = new THREE.PointsMaterial({
+    map: pollenTex,
+    color: 0xeaf2ff,
+    size: 2.8,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    fog: false,
+    blending: THREE.AdditiveBlending,
+    sizeAttenuation: true,
+  });
+  const starPoints = new THREE.Points(starGeo, starMat);
+  starPoints.frustumCulled = false;
+  starPoints.visible = false;
+  group.add(starPoints);
+  disposables.push(starGeo, starMat);
+
+  // 7. Glowing Golden Meadow Fireflies (drift lazily over wildflowers during Starlit Night & dusk)
+  const fireflyCount = 260;
+  const fireflyPos = new Float32Array(fireflyCount * 3);
+  const fireflyBase = new Float32Array(fireflyCount * 4); // x, y, z, phase
+  for (let i = 0; i < fireflyCount; i++) {
+    const fx = (Math.random() - 0.5) * 68;
+    const fz = (Math.random() - 0.5) * 68 + 6;
+    const fy = walkableHeightAt(fx, fz) + 0.35 + Math.random() * 2.8;
+    fireflyBase[i * 4] = fx;
+    fireflyBase[i * 4 + 1] = fy;
+    fireflyBase[i * 4 + 2] = fz;
+    fireflyBase[i * 4 + 3] = Math.random() * Math.PI * 2;
+    fireflyPos[i * 3] = fx;
+    fireflyPos[i * 3 + 1] = fy;
+    fireflyPos[i * 3 + 2] = fz;
+  }
+  const fireflyGeo = new THREE.BufferGeometry();
+  fireflyGeo.setAttribute('position', new THREE.BufferAttribute(fireflyPos, 3));
+  const fireflyMat = new THREE.PointsMaterial({
+    map: pollenTex,
+    color: 0xffdf78,
+    size: 0.42,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    sizeAttenuation: true,
+  });
+  const fireflyPoints = new THREE.Points(fireflyGeo, fireflyMat);
+  fireflyPoints.frustumCulled = false;
+  fireflyPoints.visible = false;
+  group.add(fireflyPoints);
+  disposables.push(fireflyGeo, fireflyMat);
+
+  // 8. Sculpted Brass Footbridge Lantern Post (casts warm amber pool over the timber bridge at dusk & night)
+  const bridgeLanternX = 5.95;
+  const bridgeLanternZ = 3.15;
+  const bridgeLanternGroundY = walkableHeightAt(bridgeLanternX, bridgeLanternZ);
+  const lanternPostGroup = new THREE.Group();
+  lanternPostGroup.position.set(bridgeLanternX, bridgeLanternGroundY, bridgeLanternZ);
+
+  const postMat = new THREE.MeshStandardMaterial({ color: 0x3b2c20, roughness: 0.88 });
+  const brassMat = new THREE.MeshStandardMaterial({ color: 0x8f6f3b, roughness: 0.42, metalness: 0.65 });
+  const lanternGlassMat = new THREE.MeshStandardMaterial({
+    color: 0xffe4a0,
+    emissive: 0xffa638,
+    emissiveIntensity: 0.15,
+    roughness: 0.25,
+  });
+  const postGeo = new THREE.CylinderGeometry(0.055, 0.075, 2.05, 8);
+  const postMesh = new THREE.Mesh(postGeo, postMat);
+  postMesh.position.y = 1.02;
+  const armGeo = new THREE.BoxGeometry(0.46, 0.055, 0.055);
+  const armMesh = new THREE.Mesh(armGeo, postMat);
+  armMesh.position.set(-0.2, 1.96, 0);
+  const capGeo = new THREE.ConeGeometry(0.14, 0.11, 6);
+  const capMesh = new THREE.Mesh(capGeo, brassMat);
+  capMesh.position.set(-0.38, 1.88, 0);
+  const glassGeo = new THREE.CylinderGeometry(0.085, 0.072, 0.22, 6);
+  const glassMesh = new THREE.Mesh(glassGeo, lanternGlassMat);
+  glassMesh.position.set(-0.38, 1.73, 0);
+
+  const bridgeLanternLight = new THREE.PointLight(0xffb454, 0, 18, 1.6);
+  bridgeLanternLight.position.set(-0.38, 1.72, 0);
+
+  lanternPostGroup.add(postMesh, armMesh, capMesh, glassMesh, bridgeLanternLight);
+  group.add(lanternPostGroup);
+  disposables.push(postMat, brassMat, lanternGlassMat, postGeo, armGeo, capGeo, glassGeo);
+
   scene.add(group);
 
   const updateSunVector = () => {
@@ -323,6 +426,7 @@ export function createWeatherSystem(scene: THREE.Scene, isSoftwareGl: boolean): 
       return currentFogDensity;
     },
     setPreset(preset) {
+      targetPreset = preset;
       targetConfig = WEATHER_CONFIGS[preset];
     },
     update(elapsed, delta, viewerPos, renderer) {
@@ -339,6 +443,18 @@ export function createWeatherSystem(scene: THREE.Scene, isSoftwareGl: boolean): 
       currentWindStrength = THREE.MathUtils.damp(currentWindStrength, targetConfig.windStrength, dampRate, dt);
       currentFogDensity = THREE.MathUtils.damp(currentFogDensity, targetConfig.fogDensity, dampRate, dt);
       currentExposure = THREE.MathUtils.damp(currentExposure, targetConfig.exposure, dampRate, dt);
+      currentNightFactor = THREE.MathUtils.damp(
+        currentNightFactor,
+        targetPreset === 'twilight' ? 1 : 0,
+        1.8,
+        dt,
+      );
+      currentLanternGlow = THREE.MathUtils.damp(
+        currentLanternGlow,
+        targetPreset === 'twilight' ? 1 : 0,
+        2.0,
+        dt,
+      );
 
       const colorAlpha = 1 - Math.exp(-dampRate * dt);
       targetColorTmp.setHex(targetConfig.sunColor);
@@ -431,6 +547,38 @@ export function createWeatherSystem(scene: THREE.Scene, isSoftwareGl: boolean): 
         }
         pAttr.needsUpdate = true;
       }
+
+      // Update Himalayan stars & twinkling sky canopy during Starlit Night
+      starPoints.visible = currentNightFactor > 0.02;
+      if (starPoints.visible) {
+        starPoints.position.copy(viewerPos);
+        starPoints.rotation.y = elapsed * 0.004;
+        starMat.opacity = currentNightFactor * (0.78 + Math.sin(elapsed * 1.9) * 0.14);
+      }
+
+      // Update glowing golden fireflies hovering over the wildflowers
+      fireflyPoints.visible = currentNightFactor > 0.03;
+      if (fireflyPoints.visible) {
+        fireflyMat.opacity = currentNightFactor * (0.72 + Math.sin(elapsed * 2.8) * 0.24);
+        fireflyMat.size = 0.36 + Math.sin(elapsed * 3.1) * 0.08;
+        const fAttr = fireflyGeo.attributes.position as THREE.BufferAttribute;
+        const fArr = fAttr.array as Float32Array;
+        for (let i = 0; i < fireflyCount; i++) {
+          const bx = fireflyBase[i * 4];
+          const by = fireflyBase[i * 4 + 1];
+          const bz = fireflyBase[i * 4 + 2];
+          const ph = fireflyBase[i * 4 + 3];
+          fArr[i * 3] = bx + Math.sin(elapsed * 0.55 + ph) * 1.35;
+          fArr[i * 3 + 1] = by + Math.sin(elapsed * 0.95 + ph * 1.7) * 0.45;
+          fArr[i * 3 + 2] = bz + Math.cos(elapsed * 0.48 + ph * 1.3) * 1.25;
+        }
+        fAttr.needsUpdate = true;
+      }
+
+      // Warm candle-like flicker on the timber footbridge lantern (night only)
+      const flicker = 0.92 + Math.sin(elapsed * 7.3) * 0.05 + Math.sin(elapsed * 13.1) * 0.03;
+      bridgeLanternLight.intensity = currentLanternGlow * 6.2 * flicker;
+      lanternGlassMat.emissiveIntensity = currentLanternGlow * 2.6 * flicker;
     },
     dispose() {
       scene.remove(group, sunLight, sunLight.target, hemiLight);

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { FLORA_SPECIES, VALLEY_WAYPOINTS, WEATHER_CONFIGS } from './floraData';
+import { FLORA_SPECIES, VALLEY_WAYPOINTS, WEATHER_CONFIGS, WISH_NOTES } from './floraData';
 import { createValleyFlora } from './flora';
 import {
   createValleyTerrain,
@@ -48,7 +48,10 @@ export interface ValleySceneCallbacks {
   onHoverSpecies: (speciesId: FloraSpeciesId | null) => void;
   onHoverSignpost: (hovered: boolean) => void;
   onSignpostClick: () => void;
+  onHoverWishNote: (noteId: string | null) => void;
+  onSelectWishNote: (noteId: string) => void;
   onFlowerTouched: (speciesId: FloraSpeciesId, softBrush: boolean, planted: boolean) => void;
+  onFootstep: () => void;
   onWaypointChange: (waypointId: WaypointId | null) => void;
   onStrollChange: (active: boolean) => void;
   onTelemetry: (telemetry: TelemetrySnapshot) => void;
@@ -81,6 +84,8 @@ export function mountValleyScene(
   renderer.shadowMap.enabled = !isSoftwareGl;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
+  renderer.domElement.style.display = 'block';
+  renderer.domElement.style.touchAction = 'none';
   container.innerHTML = '';
   container.appendChild(renderer.domElement);
 
@@ -170,6 +175,82 @@ export function mountValleyScene(
 
   const strollCurve = new THREE.CatmullRomCurve3(strollPoints, true, 'catmullrom', 0.5);
 
+  // Hidden Glowing Wish Stones tucked across the valley (click to reveal sweet notes)
+  const wishStoneGroup = new THREE.Group();
+  const wishStoneGeo = new THREE.DodecahedronGeometry(0.28, 1);
+  const wishStoneMat = new THREE.MeshStandardMaterial({
+    color: 0x677074,
+    roughness: 0.86,
+    metalness: 0.05,
+  });
+  const wishOrbGeo = new THREE.OctahedronGeometry(0.11, 1);
+  const wishOrbMat = new THREE.MeshStandardMaterial({
+    color: 0xffe49e,
+    emissive: 0xffb84d,
+    emissiveIntensity: 1.65,
+    roughness: 0.2,
+  });
+  const wishRingGeo = new THREE.RingGeometry(0.18, 0.23, 24);
+  wishRingGeo.rotateX(-Math.PI / 2);
+  const wishRingMat = new THREE.MeshBasicMaterial({
+    color: 0xf9d884,
+    transparent: true,
+    opacity: 0.58,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const wishColliderGeo = new THREE.SphereGeometry(0.72, 8, 8);
+  const wishColliderMat = new THREE.MeshBasicMaterial({ visible: false });
+
+  const wishNodes: {
+    id: string;
+    orb: THREE.Mesh;
+    ring: THREE.Mesh;
+    baseY: number;
+    phase: number;
+    pos: THREE.Vector3;
+  }[] = [];
+  const wishColliders: THREE.Object3D[] = [];
+
+  WISH_NOTES.forEach((note, idx) => {
+    const [wx, wz] = note.coords;
+    const wy = groundHeightAt(wx, wz);
+
+    const holder = new THREE.Group();
+    holder.position.set(wx, wy, wz);
+
+    const stone = new THREE.Mesh(wishStoneGeo, wishStoneMat);
+    stone.scale.set(1.25, 0.72, 1.08);
+    stone.position.y = 0.14;
+    stone.rotation.y = idx * 1.1;
+    stone.castShadow = true;
+    stone.receiveShadow = true;
+
+    const orb = new THREE.Mesh(wishOrbGeo, wishOrbMat);
+    orb.position.y = 0.62;
+
+    const ring = new THREE.Mesh(wishRingGeo, wishRingMat);
+    ring.position.y = 0.32;
+
+    const collider = new THREE.Mesh(wishColliderGeo, wishColliderMat);
+    collider.position.y = 0.52;
+    collider.layers.set(1);
+    collider.userData = { type: 'wish-stone', noteId: note.id };
+
+    holder.add(stone, orb, ring, collider);
+    wishStoneGroup.add(holder);
+    wishColliders.push(collider);
+    wishNodes.push({
+      id: note.id,
+      orb,
+      ring,
+      baseY: 0.62,
+      phase: idx * 1.7,
+      pos: new THREE.Vector3(wx, wy + 0.5, wz),
+    });
+  });
+  scene.add(wishStoneGroup);
+
   // Raycasters
   const raycaster = new THREE.Raycaster();
   const hotspotRaycaster = new THREE.Raycaster();
@@ -177,6 +258,7 @@ export function mountValleyScene(
   const interactiveColliders: THREE.Object3D[] = [
     ...flora.hotspots.map((h) => h.collider),
     flora.signpostCollider,
+    ...wishColliders,
   ];
 
   // State
@@ -186,6 +268,7 @@ export function mountValleyScene(
   let currentWeatherPreset: WeatherPreset = 'sunny';
   let hoveredSpecies: FloraSpeciesId | null = null;
   let hoveredSignpost = false;
+  let hoveredWishNoteId: string | null = null;
   let selectedSpecies: FloraSpeciesId | null = null;
 
   // OrbitControls for effortless desktop & mobile touch exploration
@@ -210,6 +293,10 @@ export function mountValleyScene(
   let isDraggingLook = false;
   let lastPointerX = 0;
   let lastPointerY = 0;
+  let walkDistAccum = 0;
+  let walkBobPhase = 0;
+  let virtualMoveFwd = 0;
+  let virtualMoveStrafe = 0;
   const pressedKeys: Record<string, boolean> = {};
 
   // Smooth damped camera transition state
@@ -234,6 +321,8 @@ export function mountValleyScene(
   let lastHoverCheck = 0;
   let pointerDownX = 0;
   let pointerDownY = 0;
+  let lookPointerId: number | null = null;
+  let tapPointerId: number | null = null;
 
   const updatePointerNdc = (e: PointerEvent | MouseEvent) => {
     const rect = renderer.domElement.getBoundingClientRect();
@@ -252,16 +341,19 @@ export function mountValleyScene(
   };
 
   const onPointerMove = (e: PointerEvent) => {
-    if (navMode === 'walk' && isDraggingLook) {
+    if (navMode === 'walk' && isDraggingLook && e.pointerId === lookPointerId) {
       const dx = e.clientX - lastPointerX;
       const dy = e.clientY - lastPointerY;
       lastPointerX = e.clientX;
       lastPointerY = e.clientY;
-      walkEuler.y -= dx * 0.0042;
-      walkEuler.x = THREE.MathUtils.clamp(walkEuler.x - dy * 0.0038, -Math.PI * 0.36, Math.PI * 0.36);
+      walkEuler.y -= dx * 0.0044;
+      walkEuler.x = THREE.MathUtils.clamp(walkEuler.x - dy * 0.004, -Math.PI * 0.36, Math.PI * 0.36);
       camera.quaternion.setFromEuler(walkEuler);
       return;
     }
+
+    // Skip hover raycasting on touch pointers to save mobile GPU/CPU
+    if (e.pointerType === 'touch') return;
 
     const now = performance.now();
     if (now - lastHoverCheck < 36) return;
@@ -271,11 +363,12 @@ export function mountValleyScene(
     const groundPt = raycastMeadowPoint(e);
     flora.setBrushPoint(groundPt);
 
-    // Check botanical species hotspots & carved valley signpost hover
+    // Check botanical species hotspots, carved valley signpost, & hidden wish stones hover
     hotspotRaycaster.setFromCamera(pointer, camera);
     const hits = hotspotRaycaster.intersectObjects(interactiveColliders, false);
     const hitData = hits.length > 0 ? hits[0].object.userData : null;
     const nextHoverSign = hitData?.type === 'royal-signpost';
+    const nextHoverWish = hitData?.type === 'wish-stone' ? (hitData.noteId as string) : null;
     const nextHover =
       hitData?.type === 'flora-hotspot' ? (hitData.speciesId as FloraSpeciesId) : null;
 
@@ -284,14 +377,23 @@ export function mountValleyScene(
       callbacks.onHoverSignpost(nextHoverSign);
     }
 
-    if (nextHover !== hoveredSpecies || nextHoverSign) {
+    if (nextHoverWish !== hoveredWishNoteId) {
+      hoveredWishNoteId = nextHoverWish;
+      callbacks.onHoverWishNote(nextHoverWish);
+    }
+
+    const anyInteractive = Boolean(nextHover || nextHoverSign || nextHoverWish);
+    if (nextHover !== hoveredSpecies || nextHoverSign || nextHoverWish) {
       if (nextHover !== hoveredSpecies) {
         hoveredSpecies = nextHover;
         callbacks.onHoverSpecies(nextHover);
       }
-      renderer.domElement.style.cursor =
-        nextHover || nextHoverSign ? 'pointer' : navMode === 'walk' ? 'grab' : 'default';
-    } else if (!nextHover && !nextHoverSign) {
+      renderer.domElement.style.cursor = anyInteractive
+        ? 'pointer'
+        : navMode === 'walk'
+          ? 'grab'
+          : 'default';
+    } else if (!anyInteractive) {
       renderer.domElement.style.cursor = navMode === 'walk' ? 'grab' : 'default';
     }
   };
@@ -301,10 +403,13 @@ export function mountValleyScene(
   };
 
   const onPointerDown = (e: PointerEvent) => {
+    if (e.target !== renderer.domElement) return;
     pointerDownX = e.clientX;
     pointerDownY = e.clientY;
-    if (navMode === 'walk') {
+    tapPointerId = e.pointerId;
+    if (navMode === 'walk' && lookPointerId === null) {
       isDraggingLook = true;
+      lookPointerId = e.pointerId;
       lastPointerX = e.clientX;
       lastPointerY = e.clientY;
       stopAutoMotion();
@@ -313,23 +418,37 @@ export function mountValleyScene(
   };
 
   const onPointerUp = (e: PointerEvent) => {
-    if (navMode === 'walk') {
+    if (navMode === 'walk' && e.pointerId === lookPointerId) {
       isDraggingLook = false;
+      lookPointerId = null;
       renderer.domElement.style.cursor =
-        hoveredSpecies || hoveredSignpost ? 'pointer' : 'grab';
+        hoveredSpecies || hoveredSignpost || hoveredWishNoteId ? 'pointer' : 'grab';
     }
 
+    if (e.pointerId !== tapPointerId) return;
+    tapPointerId = null;
+    if (e.target !== renderer.domElement) return;
+
     const moved = Math.hypot(e.clientX - pointerDownX, e.clientY - pointerDownY);
-    if (moved > 8) return;
+    if (moved > 10) return;
 
     updatePointerNdc(e);
-    // Check if clicking the carved cedar signpost or a featured wildflower patch
+    // Check if clicking the carved cedar signpost, a hidden wish stone, or a featured wildflower patch
     hotspotRaycaster.setFromCamera(pointer, camera);
     const hits = hotspotRaycaster.intersectObjects(interactiveColliders, false);
     if (hits.length > 0) {
       const hitData = hits[0].object.userData;
       if (hitData?.type === 'royal-signpost') {
         callbacks.onSignpostClick();
+        return;
+      }
+      if (hitData?.type === 'wish-stone') {
+        const noteId = hitData.noteId as string;
+        const node = wishNodes.find((w) => w.id === noteId);
+        if (node) {
+          flora.touchMeadowAt(node.pos, 'blue-poppy', false);
+        }
+        callbacks.onSelectWishNote(noteId);
         return;
       }
       const spId = hitData.speciesId as FloraSpeciesId;
@@ -397,6 +516,7 @@ export function mountValleyScene(
   renderer.domElement.addEventListener('pointerleave', onPointerLeave);
   renderer.domElement.addEventListener('pointerdown', onPointerDown);
   window.addEventListener('pointerup', onPointerUp);
+  window.addEventListener('pointercancel', onPointerUp);
   renderer.domElement.addEventListener('dblclick', onDoubleClick);
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', onKeyUp);
@@ -476,32 +596,69 @@ export function mountValleyScene(
           controls.target.z = 4 + (controls.target.z - 4) * scale;
         }
       } else {
-        // First-person Meadow Walk Mode (WASD / Arrow keys + drag-to-look)
+        // First-person Meadow Walk Mode (WASD / Arrow keys OR Mobile Walk Pad + drag-to-look + footsteps)
         controls.enabled = false;
-        const moveFwd =
+        const keyFwd =
           (pressedKeys['KeyW'] || pressedKeys['ArrowUp'] ? 1 : 0) -
           (pressedKeys['KeyS'] || pressedKeys['ArrowDown'] ? 1 : 0);
-        const moveStrafe =
+        const keyStrafe =
           (pressedKeys['KeyD'] || pressedKeys['ArrowRight'] ? 1 : 0) -
           (pressedKeys['KeyA'] || pressedKeys['ArrowLeft'] ? 1 : 0);
+        const moveFwd = THREE.MathUtils.clamp(keyFwd + virtualMoveFwd, -1, 1);
+        const moveStrafe = THREE.MathUtils.clamp(keyStrafe + virtualMoveStrafe, -1, 1);
 
-        if (moveFwd !== 0 || moveStrafe !== 0) {
+        let movedDist = 0;
+        const isSprinting = Boolean(pressedKeys['ShiftLeft'] || pressedKeys['ShiftRight']);
+
+        if (Math.abs(moveFwd) > 0.02 || Math.abs(moveStrafe) > 0.02) {
           camera.getWorldDirection(_dir);
           _dir.y = 0;
           if (_dir.lengthSq() > 0.0001) _dir.normalize();
           _v1.set(-_dir.z, 0, _dir.x); // right vector
 
-          const speed = pressedKeys['ShiftLeft'] || pressedKeys['ShiftRight'] ? 7.2 : 4.2;
-          const nx = camera.position.x + (_dir.x * moveFwd + _v1.x * moveStrafe) * speed * delta;
-          const nz = camera.position.z + (_dir.z * moveFwd + _v1.z * moveStrafe) * speed * delta;
+          let stepX = _dir.x * moveFwd + _v1.x * moveStrafe;
+          let stepZ = _dir.z * moveFwd + _v1.z * moveStrafe;
+          const stepLen = Math.hypot(stepX, stepZ);
+          if (stepLen > 1) {
+            stepX /= stepLen;
+            stepZ /= stepLen;
+          }
+
+          const speed = isSprinting ? 6.8 : 3.9;
+          const nx = camera.position.x + stepX * speed * delta;
+          const nz = camera.position.z + stepZ * speed * delta;
           if (isInsideSafeZone(nx, nz)) {
+            movedDist = Math.hypot(nx - camera.position.x, nz - camera.position.z);
             camera.position.x = nx;
             camera.position.z = nz;
           }
         }
-        const targetEyeY = walkableHeightAt(camera.position.x, camera.position.z) + 1.65;
-        camera.position.y = THREE.MathUtils.damp(camera.position.y, targetEyeY, 10, delta);
+
+        const strideLength = isSprinting ? 2.15 : 1.75;
+        if (movedDist > 0.0005) {
+          walkDistAccum += movedDist;
+          walkBobPhase += (movedDist / strideLength) * Math.PI;
+          if (walkDistAccum >= strideLength) {
+            walkDistAccum -= strideLength;
+            callbacks.onFootstep();
+          }
+        } else {
+          // Prime slightly so the first step plays promptly on movement start
+          walkDistAccum = Math.max(walkDistAccum, strideLength * 0.72);
+        }
+
+        const bobOffset = movedDist > 0.0005 ? Math.abs(Math.sin(walkBobPhase)) * 0.045 : 0;
+        const targetEyeY = walkableHeightAt(camera.position.x, camera.position.z) + 1.65 + bobOffset;
+        camera.position.y = THREE.MathUtils.damp(camera.position.y, targetEyeY, 12, delta);
       }
+    }
+
+    // Gently bob & glow hidden Wish Stones across the valley
+    for (const w of wishNodes) {
+      w.orb.position.y = w.baseY + Math.sin(elapsed * 2.1 + w.phase) * 0.07;
+      w.orb.rotation.y = elapsed * 0.9 + w.phase;
+      const pulse = 1 + Math.sin(elapsed * 2.4 + w.phase) * 0.14;
+      w.ring.scale.setScalar(pulse);
     }
 
     // Update drifting wildflower petals in the breeze
@@ -620,6 +777,8 @@ export function mountValleyScene(
       if (navMode === mode) return;
       stopAutoMotion();
       navMode = mode;
+      virtualMoveFwd = 0;
+      virtualMoveStrafe = 0;
       if (mode === 'walk') {
         walkEuler.setFromQuaternion(camera.quaternion, 'YXZ');
         renderer.domElement.style.cursor = 'grab';
@@ -628,6 +787,13 @@ export function mountValleyScene(
         controls.target.copy(camera.position).addScaledVector(_dir, 9);
         controls.update();
         renderer.domElement.style.cursor = 'default';
+      }
+    },
+    setVirtualMove(fwd, strafe) {
+      virtualMoveFwd = THREE.MathUtils.clamp(fwd, -1, 1);
+      virtualMoveStrafe = THREE.MathUtils.clamp(strafe, -1, 1);
+      if (Math.abs(fwd) > 0.05 || Math.abs(strafe) > 0.05) {
+        stopAutoMotion();
       }
     },
     setStrollActive(active) {
@@ -690,6 +856,7 @@ export function mountValleyScene(
       renderer.domElement.removeEventListener('pointerleave', onPointerLeave);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
       renderer.domElement.removeEventListener('dblclick', onDoubleClick);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
@@ -701,6 +868,14 @@ export function mountValleyScene(
       terrain.dispose();
       flora.dispose();
       weather.dispose();
+      wishStoneGeo.dispose();
+      wishStoneMat.dispose();
+      wishOrbGeo.dispose();
+      wishOrbMat.dispose();
+      wishRingGeo.dispose();
+      wishRingMat.dispose();
+      wishColliderGeo.dispose();
+      wishColliderMat.dispose();
       petalGeo.dispose();
       petalMat.dispose();
       envTex.dispose();

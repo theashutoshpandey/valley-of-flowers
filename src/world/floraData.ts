@@ -1,4 +1,4 @@
-import type { FloraSpeciesInfo, WaypointSpec, WeatherPreset } from './types';
+import type { FloraSpeciesInfo, WaypointSpec, WeatherPreset, WishNoteSpec } from './types';
 
 export const VALLEY_WAYPOINTS: WaypointSpec[] = [
   {
@@ -249,4 +249,54 @@ export const WEATHER_CONFIGS: Record<WeatherPreset, WeatherConfig> = {
     pollenOpacity: 0.95,
     exposure: 1.04,
   },
+  twilight: {
+    id: 'twilight',
+    label: 'Starlit Night',
+    windKmh: 6,
+    windStrength: 0.22,
+    sunElevation: 28,
+    sunAzimuth: 42,
+    sunColor: 0x9bb8f2,
+    sunIntensity: 0.72,
+    hemiSky: 0x2c3e6b,
+    hemiGround: 0x101c1a,
+    hemiIntensity: 0.68,
+    fogColor: 0x10182b,
+    fogDensity: 0.0068,
+    skyTop: 0x050916,
+    skyHorizon: 0x1c2848,
+    skySunGlow: 0x92b4f2,
+    cloudCoverage: 0.22,
+    mistOpacity: 0.16,
+    rainIntensity: 0,
+    pollenOpacity: 0.0,
+    exposure: 1.06,
+  },
 };
+
+export const WISH_NOTES: WishNoteSpec[] = [
+  {
+    id: 'bridge-wish',
+    title: 'By the Wooden Footbridge',
+    message: 'Like this glacial stream, every quiet moment with you feels clear, bright, and endless.',
+    coords: [5.4, 5.2],
+  },
+  {
+    id: 'poppy-wish',
+    title: 'Blue Poppy Knoll',
+    message: 'People climb 3,700 meters to glimpse one rare Blue Poppy—I only have to look at you.',
+    coords: [-16.2, 11.4],
+  },
+  {
+    id: 'meadow-wish',
+    title: 'Heart of the Meadow',
+    message: 'No matter the season—sun, mist, rain, or starlight—this whole valley blooms for you.',
+    coords: [4.8, 18.8],
+  },
+  {
+    id: 'cairn-wish',
+    title: 'High Valley Cairn',
+    message: 'Make a wish under the Himalayan peaks, release a lantern, and know you are always cherished.',
+    coords: [19.4, -8.5],
+  },
+];
