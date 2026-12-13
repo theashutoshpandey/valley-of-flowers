@@ -1,0 +1,6 @@
+{
+  "name": "Valley of Flowers WebXR",
+  "description": "An immersive WebXR virtual reality experience of the Himalayan Valley of Flowers with realistic alpine flora, interactive weather, safe trail teleportation, and procedural nature soundscapes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
